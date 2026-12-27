@@ -2,7 +2,7 @@ name: Build image
 
 on:
   push:
-    branches: [master, merge-upstream]
+    branches: ["**"]
   workflow_dispatch:
 
 concurrency:
