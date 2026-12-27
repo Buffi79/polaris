@@ -1,9 +1,8 @@
 services:
   polaris:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: polaris:latest
+    # Image wird von GitHub Actions gebaut und nach GHCR gepusht
+    # (public, daher kein `docker login` auf diesem Host noetig).
+    image: ghcr.io/buffi79/polaris:latest
     container_name: polaris
     restart: unless-stopped
     ports:
