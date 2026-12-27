@@ -19,5 +19,4 @@ exec /usr/local/bin/polaris \
   --web "${POLARIS_WEB_DIR}" \
   --data "${POLARIS_DATA_DIR}" \
   --config "${POLARIS_DATA_DIR}/polaris.toml" \
-  --database "${POLARIS_DATA_DIR}/db.sqlite" \
   --cache "${POLARIS_DATA_DIR}/cache"
