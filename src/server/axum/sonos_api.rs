@@ -1,14 +1,18 @@
 use axum::{
     extract::{Path as AxumPath, State},
+    http::{header, HeaderMap},
+    response::Response,
+    routing::get,
     Json,
 };
 use std::path::Path;
+use rand::{distributions::Alphanumeric, Rng};
 use utoipa_axum::routes;
 
 use crate::{
     app::{config, App}, 
-    server::{dto::{SonosModeCommand, SonosSeekBody, SonosSetVolumeBody, SonosTransportCommand, SonosVolumeCommand, sonos_settings::{SonosSettings, SonosSettingsResponse}}, error::APIError},
-    sonos::{PlayTrackRequest, SonosResponse, SonosService, SonosSpeaker, SonosState},
+    server::{dto::{PlayQueueRequest, SonosModeCommand, SonosSeekBody, SonosSetVolumeBody, SonosTransportCommand, SonosVolumeCommand, sonos_settings::{SonosSettings, SonosSettingsResponse}}, error::APIError},
+    sonos::{PlayTrackRequest, SonosM3uCache, SonosResponse, SonosService, SonosSpeaker, SonosState},
 };
 
 use crate::app::config::sonos::{DEFAULT_SONOS_API_URL, DEFAULT_SONOS_MP3_SERVER};
@@ -19,6 +23,7 @@ pub fn router() -> utoipa_axum::router::OpenApiRouter<App> {
         .routes(routes!(get_sonos_speakers))
         .routes(routes!(post_sonos_play))
         .routes(routes!(post_sonos_playlist))
+        .routes(routes!(post_sonos_queue))
         .routes(routes!(get_sonos_state))
         .routes(routes!(post_toggle_play_pause))
         .routes(routes!(post_transport_command))
@@ -254,169 +259,199 @@ async fn post_sonos_playlist(
     State(config_manager): State<config::Manager>,
     Json(req): Json<PlayTrackRequest>,
 ) -> Result<Json<SonosResponse>, APIError> {
-    use log::{info, warn, error};
-    
-    error!("DEBUG: post_sonos_playlist function started!");
-    info!("DEBUG: Sonos play request received: speaker_id='{}', track_url='{}'", req.speaker_id, req.track_url);
-    
-    let base_url = match config_manager.get_sonos_api_url().await {
-        Some(url) => {
-            info!("DEBUG: Got Sonos API URL from config: {}", url);
-            url
-        },
-        None => {
-            let default_url = DEFAULT_SONOS_API_URL.to_string();
-            info!("DEBUG: Using default Sonos API URL: {}", default_url);
-            default_url
-        }
-    };
+    use log::{info, warn};
 
-    let mp3_server = match config_manager.get_sonos_mp3_server().await {
-        Some(server) => {
-            info!("DEBUG: Got MP3 server from config: {}", server);
-            server
-        },
-        None => {
-            let default_server = DEFAULT_SONOS_MP3_SERVER.to_string();
-            info!("DEBUG: Using default MP3 server: {}", default_server);
-            default_server
-        }
-    };
+    let base_url = config_manager
+        .get_sonos_api_url()
+        .await
+        .unwrap_or_else(|| DEFAULT_SONOS_API_URL.to_string());
+    let mp3_server = config_manager
+        .get_sonos_mp3_server()
+        .await
+        .unwrap_or_else(|| DEFAULT_SONOS_MP3_SERVER.to_string());
 
-    info!("DEBUG: About to process track_uri format");
-
-    // Handle both URL formats with extensive logging (similar to play_track but for folders)
-    let decoded_folder_path = if req.track_url.contains("/audio/") {
-        info!("DEBUG: Processing as full URL format");
-        
-        match req.track_url.split("/audio/").nth(1) {
-            Some(folder_path) => {
-                info!("DEBUG: Extracted folder path: {}", folder_path);
-                
-                match urlencoding::decode(folder_path) {
-                    Ok(decoded) => {
-                        let result = decoded.into_owned();
-                        info!("DEBUG: URL decoded successfully: {}", result);
-                        result
-                    },
-                    Err(e) => {
-                        error!("DEBUG: Failed to decode folder path '{}': {}", folder_path, e);
-                        return Err(APIError::BadRequest(Some("Invalid track_uri format: bad encoding".to_string())));
-                    }
-                }
-            },
-            None => {
-                error!("DEBUG: Could not extract path after /audio/ from: {}", req.track_url);
-                return Err(APIError::BadRequest(Some("Invalid track_uri format: missing /audio/ segment".to_string())));
-            }
-        }
+    // Accept both full /audio/ URLs and plain virtual folder paths.
+    let decoded_folder_path = if let Some(folder_path) = req.track_url.split("/audio/").nth(1) {
+        urlencoding::decode(folder_path)
+            .map_err(|_| APIError::BadRequest(Some("Invalid track_uri format: bad encoding".to_string())))?
+            .into_owned()
     } else {
-        info!("DEBUG: Processing as direct path format");
-        
-        match urlencoding::decode(&req.track_url) {
-            Ok(decoded) => {
-                let result = decoded.into_owned();
-                info!("DEBUG: Direct path decoded successfully: {}", result);
-                result
-            },
-            Err(e) => {
-                error!("DEBUG: Failed to decode direct path '{}': {}", req.track_url, e);
-                return Err(APIError::BadRequest(Some("Invalid folder path format: bad encoding".to_string())));
-            }
-        }
+        urlencoding::decode(&req.track_url)
+            .map_err(|_| APIError::BadRequest(Some("Invalid folder path format: bad encoding".to_string())))?
+            .into_owned()
     };
 
-    info!("DEBUG: Final decoded_folder_path: {}", decoded_folder_path);
-
-    // Parse path components
+    // Map the virtual path (mount name + sub path) to the folder name of the
+    // mount source, so the speaker can resolve it on the shared mp3 server.
     let path = Path::new(&decoded_folder_path);
     let mut components = path.components();
-    
-    let mount_name = match components.next() {
-        Some(component) => {
-            match component.as_os_str().to_str() {
-                Some(name) => {
-                    info!("DEBUG: Mount name extracted: {}", name);
-                    name
-                },
-                None => {
-                    error!("DEBUG: Could not convert mount name component to string");
-                    return Err(APIError::BadRequest(Some("Invalid folder path: mount name not UTF-8".to_string())));
-                }
-            }
-        },
-        None => {
-            error!("DEBUG: No components found in path: {}", decoded_folder_path);
-            return Err(APIError::BadRequest(Some("Invalid folder path: empty path".to_string())));
-        }
-    };
+    let mount_name = components
+        .next()
+        .and_then(|c| c.as_os_str().to_str().map(|s| s.to_string()))
+        .ok_or(APIError::BadRequest(Some("Invalid folder path: empty path".to_string())))?;
 
-    info!("DEBUG: About to get mounts from config");
     let mounts = config_manager.get_mounts().await;
-    info!("DEBUG: Got {} mounts from config", mounts.len());
-    for mount in &mounts {
-        info!("DEBUG: Available mount - name: '{}', source: '{}'", mount.name, mount.source.display());
-    }
-    
-    let mount = mounts.iter().find(|m| m.name == mount_name);
-
-    let sonos_folder_path = match mount {
+    let sonos_folder_path = match mounts.iter().find(|m| m.name == mount_name) {
         Some(mount) => {
-            info!("DEBUG: Found matching mount: name='{}', source='{}'", mount.name, mount.source.display());
-            
-            let mount_folder = match Path::new(&mount.source).file_name() {
-                Some(name) => {
-                    match name.to_str() {
-                        Some(folder) => {
-                            info!("DEBUG: Mount folder extracted: {}", folder);
-                            folder
-                        },
-                        None => {
-                            warn!("DEBUG: Mount folder name not UTF-8, using mount name as fallback");
-                            mount_name
-                        }
-                    }
-                },
-                None => {
-                    warn!("DEBUG: Could not get file name from mount source, using mount name as fallback");
-                    mount_name
-                }
-            };
-            
-            let constructed_path = Path::new(mount_folder)
+            let mount_folder = Path::new(&mount.source)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(mount_name.as_str());
+            Path::new(mount_folder)
                 .join(components.as_path())
                 .to_string_lossy()
-                .into_owned();
-            
-            info!("DEBUG: Constructed Sonos folder path: {}", constructed_path);
-            constructed_path
-        },
+                .into_owned()
+        }
         None => {
-            warn!("DEBUG: Mount '{}' not found, using path as-is: {}", mount_name, decoded_folder_path);
+            warn!("Sonos playlist: mount '{}' not found, using path as-is", mount_name);
             decoded_folder_path
         }
     };
 
-    info!("DEBUG: Final sonos_folder_path: {}", sonos_folder_path);
-    info!("DEBUG: About to create SonosService with base_url: {}", base_url);
+    info!("Sonos playlist '{}' on speaker '{}'", sonos_folder_path, req.speaker_id);
 
     let service = SonosService::new(base_url);
-
-    info!("DEBUG: About to call service.play_playlist");
-    info!("DEBUG: Parameters - speaker: '{}', folder_path: '{}', mp3_server: '{}'", 
-          req.speaker_id, sonos_folder_path, mp3_server);
-
     match service.play_playlist(&req.speaker_id, &sonos_folder_path, &mp3_server).await {
-        Ok(response) => {
-            info!("DEBUG: SonosService::play_playlist returned successfully");
-            info!("DEBUG: Response - success: {}, message: '{}'", response.success, response.message);
-            Ok(Json(response))
-        },
+        Ok(response) => Ok(Json(response)),
         Err(e) => {
-            error!("DEBUG: SonosService::play_playlist failed with error: {:?}", e);
+            warn!("Sonos play_playlist failed: {:?}", e);
             Err(APIError::Internal)
         }
     }
+}
+
+#[utoipa::path(
+    post,
+    path = "/queue",
+    tag = "Sonos",
+    description = "Play a list of tracks as a queue on a specific Sonos speaker. Polaris generates an m3u playlist on the fly and the speaker streams it.",
+    security(("auth_token" = []), ("auth_query_param" = [])),
+    request_body = PlayQueueRequest,
+    responses((status = 200, body = SonosResponse))
+)]
+async fn post_sonos_queue(
+    auth: Auth,
+    State(config_manager): State<config::Manager>,
+    State(cache): State<SonosM3uCache>,
+    headers: HeaderMap,
+    Json(req): Json<PlayQueueRequest>,
+) -> Result<Json<SonosResponse>, APIError> {
+    use log::{info, warn};
+
+    if req.tracks.is_empty() {
+        return Err(APIError::BadRequest(Some("Empty track list".to_string())));
+    }
+
+    let base_url = config_manager
+        .get_sonos_api_url()
+        .await
+        .unwrap_or_else(|| DEFAULT_SONOS_API_URL.to_string());
+    let mp3_server = config_manager
+        .get_sonos_mp3_server()
+        .await
+        .unwrap_or_else(|| DEFAULT_SONOS_MP3_SERVER.to_string());
+
+    // Sonos resolves the m3u entries via the CIFS share of the mp3 server.
+    let share_base = {
+        let server = mp3_server.trim_end_matches('/');
+        server
+            .strip_prefix("http://")
+            .or_else(|| server.strip_prefix("https://"))
+            .unwrap_or(server)
+            .to_string()
+    };
+
+    let mounts = config_manager.get_mounts().await;
+    let mut m3u = String::new();
+    for track in &req.tracks {
+        let components: Vec<&str> = track
+            .split('/')
+            .filter(|c| !c.is_empty())
+            .collect();
+        let Some((mount_name, rest)) = components.split_first() else {
+            continue;
+        };
+        let folder = mounts
+            .iter()
+            .find(|m| m.name.as_str() == *mount_name)
+            .and_then(|m| Path::new(&m.source).file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or(mount_name);
+        let rel = std::iter::once(folder)
+            .chain(rest.iter().copied())
+            .collect::<Vec<_>>()
+            .join("/");
+        m3u.push_str(&format!("x-file-cifs://{}/{}\n", share_base, rel));
+    }
+    if m3u.is_empty() {
+        return Err(APIError::BadRequest(Some("No playable tracks".to_string())));
+    }
+
+    let key: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(24)
+        .map(char::from)
+        .collect();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .ok_or(APIError::Internal)?;
+    let m3u_url = format!(
+        "http://{}/api/sonos/m3u/{}.m3u?auth_token={}",
+        host,
+        key,
+        urlencoding::encode(auth.get_token())
+    );
+    cache.insert(key, m3u);
+
+    info!(
+        "Sonos queue on '{}': {} tracks via {}",
+        req.speaker_id,
+        req.tracks.len(),
+        m3u_url
+    );
+
+    let service = SonosService::new(base_url);
+    match service.play_m3u(&req.speaker_id, &m3u_url).await {
+        Ok(response) => Ok(Json(response)),
+        Err(e) => {
+            warn!("Sonos play_m3u failed: {:?}", e);
+            Err(APIError::Internal)
+        }
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/m3u/{key}.m3u",
+    tag = "Sonos",
+    description = "Serve a generated m3u playlist that was handed to a Sonos speaker. Authenticated via the auth_token query parameter.",
+    security(("auth_token" = []), ("auth_query_param" = [])),
+    responses((status = 200, content_type = "audio/x-mpegurl", body = String))
+)]
+pub(crate) async fn get_sonos_m3u(
+    _auth: Auth,
+    State(cache): State<SonosM3uCache>,
+    AxumPath(key): AxumPath<String>,
+) -> Result<Response, APIError> {
+    // The route segment may include the .m3u extension (Sonos derives the
+    // playlist type from it), but the cache key does not.
+    let key = key.strip_suffix(".m3u").unwrap_or(&key);
+    match cache.get(key) {
+        Some(m3u) => {
+            let mut response = Response::new(m3u.into());
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("audio/x-mpegurl"),
+            );
+            Ok(response)
+        }
+        None => Err(APIError::PlaylistNotFound),
+    }
+}
+
+pub(crate) fn m3u_route() -> axum::routing::MethodRouter<App> {
+    get(get_sonos_m3u)
 }
 
 #[utoipa::path(

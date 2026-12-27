@@ -9,6 +9,7 @@ use tokio::task::spawn_blocking;
 
 use crate::app::legacy::*;
 use crate::paths::Paths;
+use crate::sonos;
 
 pub mod auth;
 pub mod config;
@@ -161,6 +162,7 @@ pub struct App {
 	pub peaks_manager: peaks::Manager,
 	pub playlist_manager: playlist::Manager,
 	pub thumbnail_manager: thumbnail::Manager,
+	pub sonos_m3u_cache: sonos::SonosM3uCache,
 }
 
 impl App {
@@ -201,6 +203,7 @@ impl App {
 			peaks_manager,
 			playlist_manager,
 			thumbnail_manager,
+			sonos_m3u_cache: sonos::SonosM3uCache::default(),
 		};
 
 		app.migrate_legacy_db(&paths.db_file_path).await?;

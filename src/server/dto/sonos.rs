@@ -28,3 +28,11 @@ pub struct SonosSeekBody {
     #[schema(example = 120)]
     pub position: u32,
 }
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct PlayQueueRequest {
+    /// The speaker ID to play on
+    pub speaker_id: String,
+    /// Virtual paths of the tracks, in playback order
+    pub tracks: Vec<String>,
+}

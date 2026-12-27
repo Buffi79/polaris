@@ -1,5 +1,6 @@
 use crate::app::{self, App};
 use crate::server::doc;
+use crate::sonos;
 use axum::{extract::FromRef, Router, ServiceExt};
 use tower::Layer;
 use tower_http::{
@@ -30,6 +31,7 @@ pub fn make_router(app: App) -> NormalizePath<Router> {
 		.split_for_parts();
 
 	let router = open_api_router
+		.route("/api/sonos/m3u/{key}", sonos_api::m3u_route())
 		.with_state(app.clone())
 		.merge(Scalar::with_url("/api-docs", open_api))
 		.fallback_service(static_files)
@@ -88,5 +90,11 @@ impl FromRef<App> for app::playlist::Manager {
 impl FromRef<App> for app::thumbnail::Manager {
 	fn from_ref(app: &App) -> Self {
 		app.thumbnail_manager.clone()
+	}
+}
+
+impl FromRef<App> for sonos::SonosM3uCache {
+	fn from_ref(app: &App) -> Self {
+		app.sonos_m3u_cache.clone()
 	}
 }

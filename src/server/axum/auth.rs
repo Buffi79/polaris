@@ -10,11 +10,16 @@ use crate::{
 #[derive(Debug)]
 pub struct Auth {
 	username: String,
+	token: String,
 }
 
 impl Auth {
 	pub fn get_username(&self) -> &String {
 		&self.username
+	}
+
+	pub fn get_token(&self) -> &String {
+		&self.token
 	}
 }
 
@@ -43,11 +48,12 @@ where
 		};
 
 		let authorization = config_manager
-			.authenticate(&auth::Token(token), auth::Scope::PolarisAuth)
+			.authenticate(&auth::Token(token.clone()), auth::Scope::PolarisAuth)
 			.await?;
 
 		Ok(Auth {
 			username: authorization.username,
+			token,
 		})
 	}
 }

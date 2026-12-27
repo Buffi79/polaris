@@ -1,0 +1,88 @@
+name: Build image
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/buffi79/polaris
+
+jobs:
+  build:
+    # glibc 2.35 — muss <= der Runtime-Basis (debian:bookworm-slim, glibc 2.36)
+    # sein, sonst startet das vorgebaute Binary im Container nicht.
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout backend
+        uses: actions/checkout@v4
+
+      - name: Checkout web UI
+        uses: actions/checkout@v4
+        with:
+          repository: Buffi79/polaris-web
+          token: ${{ secrets.WEB_REPO_TOKEN }}
+          path: polaris-web
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: polaris-web/package-lock.json
+
+      - name: Build web client
+        working-directory: polaris-web
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: release
+
+      - name: Build backend
+        run: cargo build --release
+
+      # target/ enthaelt sonst mehrere GB Zwischenartefakte, die als
+      # Docker-Build-Context uebertragen wuerden. Nur das Binary bleibt.
+      - name: Prune build context
+        run: |
+          rm -rf target/debug target/release/deps target/release/build \
+                 target/release/incremental target/release/.fingerprint \
+                 target/release/*.d target/release/*.rlib target/release/*.rmeta
+
+      - name: Docker login
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
