@@ -428,17 +428,21 @@ pub async fn play_track(&self, speaker_id: &str, track_path: &str, file_server: 
                         .and_then(|t| t.as_str())
                         .map(|s| s.to_string());
                     
-                    // Parse position and duration in seconds
-                    let position = state_data.get("elapsedTime")
-                        .and_then(|t| t.as_str())
-                        .and_then(|s| parse_time_to_seconds(s))
-                        .map(|s| s as u32);
-                    
-                    let duration = state_data.get("currentTrack")
+                    // The API reports elapsed time and duration as JSON numbers;
+                    // older builds used "0:02:30" strings. Accept both.
+                    fn value_to_secs(value: &serde_json::Value) -> Option<u32> {
+                        value
+                            .as_u64()
+                            .map(|secs| secs as u32)
+                            .or_else(|| value.as_str().and_then(parse_time_to_seconds).map(|secs| secs as u32))
+                    }
+
+                    let position = state_data.get("elapsedTime").and_then(value_to_secs);
+
+                    let duration = state_data
+                        .get("currentTrack")
                         .and_then(|track| track.get("duration"))
-                        .and_then(|d| d.as_str())
-                        .and_then(|s| parse_time_to_seconds(s))
-                        .map(|s| s as u32);
+                        .and_then(value_to_secs);
 
                     let volume = state_data.get("volume")
                         .and_then(|v| v.as_u64())
