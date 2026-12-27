@@ -3,7 +3,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use pbkdf2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use pbkdf2::Pbkdf2;
 use rand::rngs::OsRng;
-
 use serde::{Deserialize, Serialize};
 
 use crate::app::Error;
@@ -35,6 +34,11 @@ pub enum Scope {
 pub struct Authorization {
 	pub username: String,
 	pub scope: Scope,
+	pub generation: u32,
+}
+
+pub fn checksum(input: &str) -> u32 {
+	crc32fast::hash(input.as_bytes())
 }
 
 pub fn hash_password(password: &str) -> Result<String, Error> {

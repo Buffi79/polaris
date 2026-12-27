@@ -2,24 +2,25 @@
 
 ## On Windows
 
-1. Download the [latest installer](https://github.com/agersant/polaris/releases/latest) (you want the .msi file)
-2. Run the installer
-3. Launch Polaris from the start menu
-4. In your web browser, access http://localhost:5050
+1. Download the [latest installer](https://github.com/agersant/polaris/releases/latest) (you want the .msi file).
+2. Run the installer.
+3. Click Polaris in the Start Menu to run the Polaris server. You can see when the server is running by looking for the Polaris icon in the Tray area (near the clock). The Polaris server will automatically start whenever you reboot your PC.
+4. To connect to the server and listen to music, access http://localhost:5050 in your web browser.
 
 ## In a docker container
 
-To run polaris from a Docker container, please follow instructions from the [docker-polaris](https://github.com/ogarcia/docker-polaris) repository.
+To run polaris from a Docker container, please follow instructions from the [polaris-docker](https://github.com/agersant/polaris-docker) repository.
 
 ## From source on Linux
 
 ### Dependencies
 
-1. Install OpenSSL, SQLite and their respective headers (eg. `sudo apt-get install libsqlite3-dev libssl-dev`).
+1. Install `OpenSSL` (eg. `sudo apt-get install libssl-dev`).
 2. Install `binutils` and `pkg-config` (eg. `sudo apt-get install binutils pkg-config`).
 2. Install the Rust compiler by executing `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh` or using an [alternative method](https://www.rust-lang.org/en-US/install.html)
 
 ### Polaris installation
+
 1. Download the [latest release]((https://github.com/agersant/polaris/releases/latest)) of Polaris (you want the .tar.gz file)
 2. Extract the Polaris archive in a directory and open a terminal in that directory
 3. To install Polaris within your home directory, execute `make install-xdg`. This installation follows the [XDG Base Directory Specification](https://specifications.freedesktop.org/basedir-spec/basedir-spec-latest.html). You can use `make preview-xdg` to see which directories the install process would use.

@@ -5,8 +5,10 @@ use std::{
 };
 
 use log::{error, info};
-use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use notify_debouncer_full::{Debouncer, FileIdMap};
+use notify_debouncer_full::{
+	notify::{event::ModifyKind, EventKind, RecommendedWatcher, RecursiveMode},
+	DebounceEventResult, DebouncedEvent, Debouncer, RecommendedCache,
+};
 use regex::Regex;
 use tokio::sync::{futures::Notified, Notify, RwLock};
 
@@ -78,7 +80,7 @@ pub struct Manager {
 	config: Arc<RwLock<Config>>,
 	auth_secret: auth::Secret,
 	#[allow(dead_code)]
-	file_watcher: Arc<Debouncer<RecommendedWatcher, FileIdMap>>,
+	file_watcher: Arc<Debouncer<RecommendedWatcher, RecommendedCache>>,
 	change_notify: Arc<Notify>,
 }
 
@@ -102,14 +104,21 @@ impl Manager {
 		let notify = Arc::new(Notify::new());
 		let mut debouncer = notify_debouncer_full::new_debouncer(Duration::from_secs(1), None, {
 			let notify = notify.clone();
-			move |_| {
-				notify.notify_waiters();
+			move |result: DebounceEventResult| match result {
+				Ok(events) => {
+					let is_ignorable = |e: &DebouncedEvent| {
+						use EventKind::*;
+						matches!(e.kind, Access(_) | Modify(ModifyKind::Metadata(_)) | Other)
+					};
+					if !events.iter().all(is_ignorable) {
+						notify.notify_waiters();
+					}
+				}
+				Err(e) => error!("Config file watcher error: `{e:?}`"),
 			}
 		})?;
 
-		debouncer
-			.watcher()
-			.watch(config_file_path, RecursiveMode::NonRecursive)?;
+		debouncer.watch(config_file_path, RecursiveMode::NonRecursive)?;
 
 		let manager = Self {
 			config_file_path: config_file_path.to_owned(),
@@ -300,6 +309,34 @@ impl Manager {
 	) -> Result<PathBuf, Error> {
 		let config = self.config.read().await;
 		config.resolve_virtual_path(virtual_path)
+	}
+
+	pub async fn resolve_virtual_paths<P: AsRef<Path>>(
+		&self,
+		virtual_paths: &[P],
+	) -> Vec<Result<PathBuf, Error>> {
+		let config = self.config.read().await;
+		virtual_paths
+			.iter()
+			.map(|p| config.resolve_virtual_path(p))
+			.collect()
+	}
+
+	#[allow(unused)]
+	pub async fn virtualize_path<P: AsRef<Path>>(&self, real_path: P) -> Result<PathBuf, Error> {
+		let config = self.config.read().await;
+		config.virtualize_path(real_path)
+	}
+
+	pub async fn virtualize_paths<P: AsRef<Path>>(
+		&self,
+		real_paths: &[P],
+	) -> Vec<Result<PathBuf, Error>> {
+		let config = self.config.read().await;
+		real_paths
+			.iter()
+			.map(|p| config.virtualize_path(p))
+			.collect()
 	}
 
 	pub async fn set_mounts(&self, mount_dirs: Vec<storage::MountDir>) -> Result<(), Error> {
